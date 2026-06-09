@@ -38,6 +38,18 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
   const libWrapper = globalThis.libWrapper;
 
+  /**
+   * Traverse ancestors looking for a given class.
+   */
+  function elementOrAncestorHasClass(el, cls) {
+    let node = el;
+    while (node) {
+      if (node.classList && node.classList.contains(cls)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   // Wrapper function that will be used regardless of the registration method
   async function closeWrapper(wrapped, ...args) {
     const options = args[0] ?? {};
@@ -52,9 +64,9 @@ Hooks.once("ready", () => {
       ];
 
       const el = this.element ?? null;
-      if (el?.classList) {
+      if (el) {
         for (const cls of protectedClasses) {
-          if (el.classList.contains(cls)) {
+          if (elementOrAncestorHasClass(el, cls)) {
             console.log(`Ignored ESC for ${cls}`, this);
             return; // block the close
           }
@@ -122,9 +134,9 @@ Hooks.once("ready", () => {
       ];
 
       const el = this.element ?? null;
-      if (el?.classList) {
+      if (el) {
         for (const cls of protectedClasses) {
-          if (el.classList.contains(cls)) {
+          if (elementOrAncestorHasClass(el, cls)) {
             console.log(`Ignored ESC for ${cls}`, this);
             return; // block the close
           }
@@ -138,66 +150,83 @@ Hooks.once("ready", () => {
 });
 
 /**
- * Custom settings form
+ * Custom settings form built on ApplicationV2
  */
-class IgnoreEscConfig extends FormApplication {
-  static get defaultOptions() {
-    const merge = foundry.utils?.mergeObject ?? mergeObject;
-    return merge(super.defaultOptions, {
+class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
+  static get DEFAULT_OPTIONS() {
+    return {
       id: "ignore-esc-config",
       title: "Ignore Escape – Protected Windows",
-      template: `
-        <form>
-          <div class="form-group">
-            <p><strong>Common Windows</strong> – tick which to protect:</p>
-            {{#each classes}}
-              <div>
-                <label>
-                  <input type="checkbox" name="selected" value="{{@key}}" {{checked}}>
-                  {{label}}
-                </label>
-              </div>
-            {{/each}}
-          </div>
-
-          <div class="form-group">
-            <p><strong>Custom Classes</strong> – add extra class names (comma separated):</p>
-            <input type="text" name="custom" value="{{customStr}}" placeholder="e.g. my-module-sheet, cool-window">
-            <p class="notes">These should match CSS classes on the window’s root <code>&lt;div class="application ..."&gt;</code>.</p>
-          </div>
-
-          <footer class="sheet-footer flexrow">
-            <button type="submit"><i class="far fa-save"></i> Save</button>
-          </footer>
-        </form>
-      `,
-      width: 400
-    });
-  }
-
-  getData() {
-    const { selected = [], custom = [] } =
-      game.settings.get(MODULE_ID, "protectedClasses") || {};
-    return {
-      classes: Object.fromEntries(
-        Object.entries(AVAILABLE_CLASSES).map(([key, label]) => [
-          key,
-          { label, checked: selected.includes(key) ? "checked" : "" }
-        ])
-      ),
-      customStr: custom.join(", ")
+      window: { resizable: false },
+      position: { width: 400 }
     };
   }
 
-  async _updateObject(_event, formData) {
-    const selected = Array.isArray(formData.selected)
-      ? formData.selected
-      : [formData.selected].filter(Boolean);
-    const custom = formData.custom
-      ? formData.custom.split(",").map(s => s.trim()).filter(Boolean)
-      : [];
+  async _renderHTML(part) {
+    const { selected = [], custom = [] } =
+      game.settings.get(MODULE_ID, "protectedClasses") || {};
 
-    await game.settings.set(MODULE_ID, "protectedClasses", { selected, custom });
-    ui.notifications.info("Ignore-ESC: settings updated");
+    const classes = Object.fromEntries(
+      Object.entries(AVAILABLE_CLASSES).map(([key, label]) => [
+        key,
+        { label, checked: selected.includes(key) ? "checked" : "" }
+      ])
+    );
+
+    const customStr = custom.join(", ");
+
+    return `
+      <form>
+        <div class="form-group">
+          <p><strong>Common Windows</strong> – tick which to protect:</p>
+          ${Object.entries(classes).map(([key, {label, checked}]) => `
+            <div>
+              <label>
+                <input type="checkbox" name="selected" value="${key}" ${checked}>
+                ${label}
+              </label>
+            </div>
+          `).join("")}
+        </div>
+
+        <div class="form-group">
+          <p><strong>Custom Classes</strong> – add extra class names (comma separated):</p>
+          <input type="text" name="custom" value="${customStr}" placeholder="e.g. my-module-sheet, cool-window">
+          <p class="notes">These should match CSS classes on the window’s root <code>&lt;div class="application ..."&gt;</code>.</p>
+        </div>
+
+        <footer class="sheet-footer flexrow">
+          <button type="submit"><i class="far fa-save"></i> Save</button>
+        </footer>
+      </form>
+    `;
+  }
+
+  async _onRender(context, options) {
+    await super._onRender(context, options);
+    const form = this.element.querySelector("form");
+    if (form) {
+      form.addEventListener("submit", this._onSubmit.bind(this));
+    }
+  }
+
+  _onSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+
+    const selected = [];
+    const checkboxes = form.querySelectorAll('input[name="selected"]:checked');
+    for (let cb of checkboxes) {
+      selected.push(cb.value);
+    }
+
+    const customRaw = form.querySelector('input[name="custom"]')?.value || "";
+    const custom = customRaw.split(",").map(s => s.trim()).filter(Boolean);
+
+    game.settings.set(MODULE_ID, "protectedClasses", { selected, custom })
+      .then(() => {
+        ui.notifications.info("Ignore-ESC: settings updated");
+        this.close();
+      });
   }
 }
