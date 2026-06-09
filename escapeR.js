@@ -4,11 +4,12 @@ const MODULE_ID = "escapeR";
  * Predefined window classes for convenience.
  */
 const AVAILABLE_CLASSES = {
-  "camera-view": "Camera Popouts",
-  "actor-sheet": "Actor Sheets",
-  "journal-sheet": "Journal Sheets",
-  "playlist": "Playlists",
-  "combat-tracker": "Combat Tracker"
+  "camera-view":     "Camera Popouts",
+  "actor-sheet":     "Actor Sheets",
+  "journal-sheet":   "Journal Sheets",
+  "playlist":        "Playlists",
+  "combat-tracker":  "Combat Tracker",
+  "detached":        "Detached Windows"
 };
 
 Hooks.once("init", () => {
@@ -18,7 +19,7 @@ Hooks.once("init", () => {
     config: false,
     type: Object,
     default: {
-      selected: ["camera-view"], // defaults
+      selected: ["camera-view", "detached"], // defaults
       custom: []                 // additional user-entered
     }
   });
@@ -141,7 +142,8 @@ Hooks.once("ready", () => {
  */
 class IgnoreEscConfig extends FormApplication {
   static get defaultOptions() {
-    return mergeObject(super.defaultOptions, {
+    const merge = foundry.utils?.mergeObject ?? mergeObject;
+    return merge(super.defaultOptions, {
       id: "ignore-esc-config",
       title: "Ignore Escape – Protected Windows",
       template: `
