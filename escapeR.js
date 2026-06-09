@@ -153,16 +153,13 @@ Hooks.once("ready", () => {
  * Custom settings form built on ApplicationV2
  */
 class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
-  static get DEFAULT_OPTIONS() {
-    return {
-      id: "ignore-esc-config",
-      title: "Ignore Escape – Protected Windows",
-      window: { resizable: false },
-      position: { width: 400 }
-    };
-  }
+  static DEFAULT_OPTIONS = {
+    id: "ignore-esc-config",
+    window: { title: "Ignore Escape – Protected Windows", resizable: false },
+    position: { width: 400 }
+  };
 
-  async _renderHTML(part) {
+  async _renderHTML(context, options) {
     const { selected = [], custom = [] } =
       game.settings.get(MODULE_ID, "protectedClasses") || {};
 
@@ -175,7 +172,7 @@ class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
 
     const customStr = custom.join(", ");
 
-    return `
+    const htmlStr = `
       <form>
         <div class="form-group">
           <p><strong>Common Windows</strong> – tick which to protect:</p>
@@ -200,11 +197,15 @@ class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
         </footer>
       </form>
     `;
+
+    const container = document.createElement("div");
+    container.innerHTML = htmlStr;
+    return container;
   }
 
-  async _onRender(context, options) {
-    await super._onRender(context, options);
-    const form = this.element.querySelector("form");
+  _replaceHTML(result, content, options) {
+    content.replaceChildren(...result.childNodes);
+    const form = content.querySelector("form");
     if (form) {
       form.addEventListener("submit", this._onSubmit.bind(this));
     }
@@ -216,9 +217,7 @@ class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
 
     const selected = [];
     const checkboxes = form.querySelectorAll('input[name="selected"]:checked');
-    for (let cb of checkboxes) {
-      selected.push(cb.value);
-    }
+    for (let cb of checkboxes) selected.push(cb.value);
 
     const customRaw = form.querySelector('input[name="custom"]')?.value || "";
     const custom = customRaw.split(",").map(s => s.trim()).filter(Boolean);
