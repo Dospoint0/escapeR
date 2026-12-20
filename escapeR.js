@@ -1,231 +1,175 @@
 const MODULE_ID = "escapeR";
 
-/**
- * Predefined window classes for convenience.
- */
 const AVAILABLE_CLASSES = {
-  "camera-view":     "Camera Popouts",
-  "actor-sheet":     "Actor Sheets",
-  "journal-sheet":   "Journal Sheets",
-  "playlist":        "Playlists",
-  "combat-tracker":  "Combat Tracker",
-  "detached":        "Detached Windows"
+  "camera-view":      "Camera Popouts",
+  "actor-sheet":      "Actor Sheets",
+  "journal-sheet":    "Journal Sheets",
+  "playlist":         "Playlists",
+  "combat-tracker":   "Combat Tracker",
+  "sidebar-popout":   "Sidebar Popouts",
+  "detached":         "Detached Windows",
+  "wgtngmMiniPlayer": "WGTNGM Mini Player"
 };
 
 Hooks.once("init", () => {
-  // Store selected + custom classes
   game.settings.register(MODULE_ID, "protectedClasses", {
     scope: "client",
     config: false,
     type: Object,
     default: {
-      selected: ["camera-view", "detached"], // defaults
-      custom: []                 // additional user-entered
+      selected: ["camera-view", "detached"],
+      custom: []
     }
   });
 
-  // Settings menu
   game.settings.registerMenu(MODULE_ID, "protectedClassesMenu", {
     name: "Protected Windows",
     label: "Configure Protected Windows",
     hint: "Choose which windows should ignore Escape.",
     icon: "fas fa-window-maximize",
-    type: IgnoreEscConfig,
+    type: game.release.generation === 12 ? legacyConfig() : IgnoreEscConfig,
     restricted: false
   });
 });
 
+function parseClasses(value) {
+  const entries = Array.isArray(value) ? value : [value];
+  return [...new Set(entries.filter(entry => typeof entry === "string")
+    .flatMap(entry => entry.split(",")).map(entry => entry.trim()).filter(Boolean))];
+}
+
+function getSettings() {
+  const settings = game.settings.get(MODULE_ID, "protectedClasses") ?? {};
+  // Earlier builds used either class name for the camera checkbox.
+  const selected = parseClasses(settings.selected)
+    .map(key => key === "popout" ? "camera-view" : key);
+  const unknown = selected.filter(key => !Object.hasOwn(AVAILABLE_CLASSES, key));
+  return { selected, custom: parseClasses([...parseClasses(settings.custom), ...unknown]) };
+}
+
+function isProtected(app) {
+  const { selected, custom } = getSettings();
+  const classes = [...selected, ...custom];
+  if (selected.includes("camera-view")) {
+    const CameraPopout = foundry.applications.apps?.av?.CameraPopout;
+    if (CameraPopout && app instanceof CameraPopout) return true;
+    classes.push("camera-view-popout", "camera-popout", "popout");
+  }
+
+  const element = app.element;
+  let node = element?.jquery ? element[0] : element;
+  for (; node; node = node.parentElement) {
+    if (classes.some(cls => node.classList?.contains(cls))) return true;
+  }
+  return false;
+}
+
+async function closeWrapper(wrapped, ...args) {
+  if (args[0]?.closeKey && isProtected(this)) return this;
+  return wrapped(...args);
+}
+
 Hooks.once("ready", () => {
-  const libWrapper = globalThis.libWrapper;
-
-  /**
-   * Traverse ancestors looking for a given class.
-   */
-  function elementOrAncestorHasClass(el, cls) {
-    let node = el;
-    while (node) {
-      if (node.classList && node.classList.contains(cls)) return true;
-      node = node.parentElement;
-    }
-    return false;
-  }
-
-  // Wrapper function that will be used regardless of the registration method
-  async function closeWrapper(wrapped, ...args) {
-    const options = args[0] ?? {};
-    if (options.closeKey) {
-      const { selected = [], custom = [] } =
-        game.settings.get(MODULE_ID, "protectedClasses") || {};
-      const protectedClasses = [
-        ...new Set([
-          ...selected,
-          ...custom.map(c => c.trim()).filter(Boolean)
-        ])
-      ];
-
-      const el = this.element ?? null;
-      if (el) {
-        for (const cls of protectedClasses) {
-          if (elementOrAncestorHasClass(el, cls)) {
-            console.log(`Ignored ESC for ${cls}`, this);
-            return; // block the close
-          }
-        }
-      }
-    }
-    return wrapped(...args);
-  }
-
-  if (libWrapper) {
-    // Try several possible libWrapper paths for the ApplicationV2 class
-    const libPaths = [
-      "ApplicationV2.prototype.close",
-      "foundry.applications.api.ApplicationV2.prototype.close",
-      "CONFIG.ApplicationV2.prototype.close"
-    ];
-    let registered = false;
-    for (const path of libPaths) {
-      try {
-        libWrapper.register(MODULE_ID, path, closeWrapper);
-        registered = true;
-        console.log(`escapeR – registered via libWrapper using path "${path}"`);
-        break;
-      } catch (e) {
-        if (e.message && e.message.includes("Could not find root scope")) {
-          continue;
-        }
-        throw e;
-      }
-    }
-    if (registered) {
-      console.log("✅ Ignore-ESC active (libWrapper). ESC ignored for configured windows.");
-      return;
-    }
-    // If none of the paths worked libWrapper cannot locate ApplicationV2
-  } else {
-    ui.notifications.error(
-      "escapeR: libWrapper is required for this module to work. Please install and enable libWrapper."
-    );
-  }
-
-  // ----- Fallback: manual override when libWrapper cannot be used -----
-  const AppV2 =
-    globalThis.ApplicationV2 ??
-    globalThis.foundry?.applications?.api?.ApplicationV2 ??
-    null;
-  if (!AppV2) {
-    ui.notifications.error(
-      "escapeR: Could not locate ApplicationV2. The module cannot protect windows."
-    );
+  const wrapper = globalThis.libWrapper;
+  if (!wrapper) {
+    ui.notifications.error("escapeR requires libWrapper. Install and enable it to protect windows.");
     return;
   }
 
-  const origClose = AppV2.prototype.close;
-  AppV2.prototype.close = async function (options) {
-    const opts = options ?? {};
-    if (opts.closeKey) {
-      const { selected = [], custom = [] } =
-        game.settings.get(MODULE_ID, "protectedClasses") || {};
-      const protectedClasses = [
-        ...new Set([
-          ...selected,
-          ...custom.map(c => c.trim()).filter(Boolean)
-        ])
-      ];
+  const targets = ["foundry.applications.api.ApplicationV2.prototype.close"];
+  if (foundry.appv1?.api?.Application) {
+    targets.push("foundry.appv1.api.Application.prototype.close");
+  } else if (game.release.generation === 12 && globalThis.Application) {
+    targets.push("Application.prototype.close");
+  }
 
-      const el = this.element ?? null;
-      if (el) {
-        for (const cls of protectedClasses) {
-          if (elementOrAncestorHasClass(el, cls)) {
-            console.log(`Ignored ESC for ${cls}`, this);
-            return; // block the close
-          }
-        }
-      }
+  for (const target of targets) {
+    try {
+      wrapper.register(MODULE_ID, target, closeWrapper, "MIXED");
+    } catch (error) {
+      console.error(`escapeR | Failed to wrap ${target}`, error);
+      ui.notifications.error(`escapeR could not protect windows using ${target}.`);
     }
-    return origClose.call(this, options);
-  };
-
-  console.log("✅ Ignore-ESC active (manual override). ESC ignored for configured windows.");
+  }
 });
 
-/**
- * Custom settings form built on ApplicationV2
- */
+const TITLE = "Ignore Escape – Protected Windows";
+
+function createForm() {
+  const { selected, custom } = getSettings();
+  const form = document.createElement("form");
+  form.className = "flexcol";
+  form.innerHTML = `
+    <fieldset class="flexcol">
+      <legend>Windows to keep open on Escape</legend>
+      ${Object.entries(AVAILABLE_CLASSES).map(([key, label]) => `
+        <label class="checkbox">
+          <input type="checkbox" name="selected" value="${key}" ${selected.includes(key) ? "checked" : ""}>
+          ${label}
+        </label>
+      `).join("")}
+    </fieldset>
+    <label>Custom CSS classes
+      <input type="text" name="custom" placeholder="my-module-sheet, cool-window">
+    </label>
+    <p class="notes">Enter comma-separated class names from the window or its ancestors, without leading dots.</p>
+    <footer class="sheet-footer flexrow">
+      <button type="submit"><i class="far fa-save"></i> Save</button>
+    </footer>
+  `;
+  form.elements.custom.value = custom.join(", ");
+  return form;
+}
+
+async function saveForm(form) {
+  const data = new FormData(form);
+  const selected = data.getAll("selected");
+  const custom = parseClasses(data.get("custom"));
+  await game.settings.set(MODULE_ID, "protectedClasses", { selected, custom });
+  ui.notifications.info("escapeR: settings updated");
+}
+
 class IgnoreEscConfig extends foundry.applications.api.ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "ignore-esc-config",
-    window: { title: "Ignore Escape – Protected Windows", resizable: false },
+    window: { title: TITLE, resizable: false },
     position: { width: 400 }
   };
 
-  async _renderHTML(context, options) {
-    const { selected = [], custom = [] } =
-      game.settings.get(MODULE_ID, "protectedClasses") || {};
-
-    const classes = Object.fromEntries(
-      Object.entries(AVAILABLE_CLASSES).map(([key, label]) => [
-        key,
-        { label, checked: selected.includes(key) ? "checked" : "" }
-      ])
-    );
-
-    const customStr = custom.join(", ");
-
-    const htmlStr = `
-      <form>
-        <div class="form-group">
-          <p><strong>Common Windows</strong> – tick which to protect:</p>
-          ${Object.entries(classes).map(([key, {label, checked}]) => `
-            <div>
-              <label>
-                <input type="checkbox" name="selected" value="${key}" ${checked}>
-                ${label}
-              </label>
-            </div>
-          `).join("")}
-        </div>
-
-        <div class="form-group">
-          <p><strong>Custom Classes</strong> – add extra class names (comma separated):</p>
-          <input type="text" name="custom" value="${customStr}" placeholder="e.g. my-module-sheet, cool-window">
-          <p class="notes">These should match CSS classes on the window’s root <code>&lt;div class="application ..."&gt;</code>.</p>
-        </div>
-
-        <footer class="sheet-footer flexrow">
-          <button type="submit"><i class="far fa-save"></i> Save</button>
-        </footer>
-      </form>
-    `;
-
-    const container = document.createElement("div");
-    container.innerHTML = htmlStr;
-    return container;
+  async _renderHTML() {
+    return createForm();
   }
 
-  _replaceHTML(result, content, options) {
-    content.replaceChildren(...result.childNodes);
-    const form = content.querySelector("form");
-    if (form) {
-      form.addEventListener("submit", this._onSubmit.bind(this));
+  _replaceHTML(form, content) {
+    content.replaceChildren(form);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      try {
+        await saveForm(form);
+      } catch (error) {
+        console.error("escapeR | Failed to save settings", error);
+        ui.notifications.error("escapeR could not save your settings. Please try again.");
+        return;
+      }
+      await this.close();
+    });
+  }
+}
+
+// V12 settings menus expect FormApplication. Avoid accessing legacy globals on newer versions.
+function legacyConfig() {
+  return class IgnoreEscConfigV12 extends FormApplication {
+    static get defaultOptions() {
+      return { ...super.defaultOptions, id: "ignore-esc-config", title: TITLE, width: 400 };
     }
-  }
 
-  _onSubmit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
+    async _renderInner() {
+      this.form = createForm();
+      return jQuery(this.form);
+    }
 
-    const selected = [];
-    const checkboxes = form.querySelectorAll('input[name="selected"]:checked');
-    for (let cb of checkboxes) selected.push(cb.value);
-
-    const customRaw = form.querySelector('input[name="custom"]')?.value || "";
-    const custom = customRaw.split(",").map(s => s.trim()).filter(Boolean);
-
-    game.settings.set(MODULE_ID, "protectedClasses", { selected, custom })
-      .then(() => {
-        ui.notifications.info("Ignore-ESC: settings updated");
-        this.close();
-      });
-  }
+    async _updateObject() {
+      await saveForm(this.form);
+    }
+  };
 }
